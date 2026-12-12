@@ -11,6 +11,20 @@ Raw samples are never retained.  Stack identity across packages is the
 ordered chain of frames ``(function name, file name, line)``; a session
 global :class:`Interner` assigns stable integer ids and compact varint keys.
 
+The interner is reference counted per package.  Deleting a package releases
+its frames/functions and entries that are no longer referenced by *any*
+remaining package are dropped, so a long-lived session that rotates target
+packages keeps memory proportional to the packages that currently exist,
+not to everything ever imported.  Global ids are never relocated, and ids
+whose references all disappear go on a free list for reuse, which keeps the
+``gfn`` of a still-referenced function stable across add/remove operations.
+
+Decoding is lock-free: a per-import :class:`StagingInterner` assigns package
+local ids while the two passes stream (other requests may group/delete
+packages meanwhile), and only the short merge/commit at the end takes the
+session lock.  A package rejected during the second pass therefore leaves
+neither a package nor interner entries behind.
+
 Semantics (task spec):
   * flat  -> value of the leaf location's first line's function (chain[0]);
   * cum   -> each distinct function on the chain gets the sample value once,
@@ -42,37 +56,139 @@ class SessionError(Exception):
         self.extra = extra or {}
 
 
+FrameKey = tuple[str, str, int]
+GfnKey = tuple[str, str]
+
+
 class Interner:
-    """Session-global canonical ids for frames and functions."""
+    """Session-global canonical ids for frames and functions.
+
+    Entries are reference counted per package.  Ids are never moved (so a
+    function that stays referenced keeps its ``gfn`` forever) and ids whose
+    reference count drops to zero go on a free list for reuse, keeping the
+    backing lists proportional to what is currently alive.
+    """
+
+    __slots__ = ("frame_id", "frames", "frame_refs", "_free_frames",
+                 "gfn_id", "gfn_name", "gfn_file", "gfn_refs", "_free_gfns",
+                 "live_gfns")
 
     def __init__(self):
-        self.frame_id: dict[tuple[str, str, int], int] = {}
-        self.frames: list[tuple[str, str, int]] = []
-        self.gfn_id: dict[tuple[str, str], int] = {}
-        self.gfn_name: list[str] = []
-        self.gfn_file: list[str] = []
+        self.frame_id: dict[FrameKey, int] = {}
+        self.frames: list[FrameKey | None] = []
+        self.frame_refs: list[int] = []
+        self._free_frames: list[int] = []
+        self.gfn_id: dict[GfnKey, int] = {}
+        self.gfn_name: list[str | None] = []
+        self.gfn_file: list[str | None] = []
+        self.gfn_refs: list[int] = []
+        self._free_gfns: list[int] = []
+        self.live_gfns = 0
+
+    # -- frames -----------------------------------------------------------
+    def acquire_frame(self, key: FrameKey) -> int:
+        fid = self.frame_id.get(key)
+        if fid is not None:
+            self.frame_refs[fid] += 1
+            return fid
+        if self._free_frames:
+            fid = self._free_frames.pop()
+            self.frames[fid] = key
+            self.frame_refs[fid] = 1
+        else:
+            fid = len(self.frames)
+            self.frames.append(key)
+            self.frame_refs.append(1)
+        self.frame_id[key] = fid
+        return fid
+
+    def release_frame(self, fid: int) -> None:
+        refs = self.frame_refs[fid]
+        if refs > 1:
+            self.frame_refs[fid] = refs - 1
+            return
+        self.frame_refs[fid] = 0
+        key = self.frames[fid]
+        if key is not None:
+            del self.frame_id[key]
+        self.frames[fid] = None
+        self._free_frames.append(fid)
+
+    # -- functions (name, file) ------------------------------------------
+    def acquire_gfn(self, key: GfnKey) -> int:
+        gid = self.gfn_id.get(key)
+        if gid is not None:
+            self.gfn_refs[gid] += 1
+            return gid
+        if self._free_gfns:
+            gid = self._free_gfns.pop()
+            self.gfn_name[gid] = key[0]
+            self.gfn_file[gid] = key[1]
+            self.gfn_refs[gid] = 1
+        else:
+            gid = len(self.gfn_name)
+            self.gfn_name.append(key[0])
+            self.gfn_file.append(key[1])
+            self.gfn_refs.append(1)
+        self.gfn_id[key] = gid
+        self.live_gfns += 1
+        return gid
+
+    def release_gfn(self, gid: int) -> None:
+        refs = self.gfn_refs[gid]
+        if refs > 1:
+            self.gfn_refs[gid] = refs - 1
+            return
+        self.gfn_refs[gid] = 0
+        name = self.gfn_name[gid]
+        fname = self.gfn_file[gid]
+        if name is not None:
+            del self.gfn_id[(name, fname)]
+        self.gfn_name[gid] = None
+        self.gfn_file[gid] = None
+        self.live_gfns -= 1
+        self._free_gfns.append(gid)
+
+
+class StagingInterner:
+    """Package-local interning used while decoding, outside the session lock.
+
+    It hands out dense local ids (0..n-1) for frames/functions and returns
+    compact local stack keys.  At commit the package's maps are remapped to
+    the session-global ids under a short lock, so concurrent uploads never
+    block grouping/deletion and a rejected upload leaves no global trace.
+    """
+
+    __slots__ = ("frame_id", "frame_keys", "gfn_id", "gfn_keys")
+
+    def __init__(self):
+        self.frame_id: dict[FrameKey, int] = {}
+        self.frame_keys: list[FrameKey] = []
+        self.gfn_id: dict[GfnKey, int] = {}
+        self.gfn_keys: list[GfnKey] = []
 
     def chain_key(self, chain: list[Frame]):
         ids: list[int] = []
         gfns: set[int] = set()
+        frame_id = self.frame_id
+        gfn_id = self.gfn_id
         for fr in chain:
             fk = (fr.name, fr.file, fr.line)
-            fid = self.frame_id.get(fk)
-            if fid is None and fk not in self.frame_id:
-                fid = len(self.frames)
-                self.frame_id[fk] = fid
-                self.frames.append(fk)
+            fid = frame_id.get(fk)
+            if fid is None:
+                fid = len(self.frame_keys)
+                frame_id[fk] = fid
+                self.frame_keys.append(fk)
                 gk = (fr.name, fr.file)
-                if gk not in self.gfn_id:
-                    self.gfn_id[gk] = len(self.gfn_name)
-                    self.gfn_name.append(fr.name)
-                    self.gfn_file.append(fr.file)
-            gfn = self.gfn_id[(fr.name, fr.file)]
-            gfns.add(gfn)
+                if gk not in gfn_id:
+                    gfn_id[gk] = len(self.gfn_keys)
+                    self.gfn_keys.append(gk)
+            gfns.add(gfn_id[(fr.name, fr.file)])
             ids.append(fid)
         key = b"".join(encode_varint(i) for i in ids)
-        leaf_gfn = self.gfn_id[(chain[0].name, chain[0].file)] if chain else None
+        leaf_gfn = gfn_id[(chain[0].name, chain[0].file)] if chain else None
         return key, leaf_gfn, gfns
+
 
 
 @dataclass
@@ -87,6 +203,9 @@ class Package:
     cum_cols: list[dict[int, int]]
     assigned: Optional[str] = None
     added_at: float = field(default_factory=time.time)
+    # Global frame/gfn ids this package holds a reference on, for release.
+    _held_frames: list[int] = field(default_factory=list, repr=False)
+    _held_gfns: list[int] = field(default_factory=list, repr=False)
 
     def column_for(self, metric: tuple[str, str]) -> int:
         for j, pair in enumerate(self.sample_types):
@@ -184,12 +303,53 @@ STORE = SessionStore()
 # Mutations
 # ---------------------------------------------------------------------------
 
+def _remap_package(pkg: Package, staging: StagingInterner,
+                   interner: Interner) -> None:
+    """Translate package-local staged ids to session-global ids.
+
+    Called under ``session.lock``.  Acquires one reference on every frame and
+    ``(name, file)`` identity this package uses, so deletion can release them.
+    """
+    frame_map = [interner.acquire_frame(k) for k in staging.frame_keys]
+    gfn_map = [interner.acquire_gfn(k) for k in staging.gfn_keys]
+    pkg._held_frames = frame_map
+    pkg._held_gfns = gfn_map
+
+    for col in pkg.fold_cols:
+        remapped: dict[bytes, int] = {}
+        for key, v in col.items():
+            ids = [frame_map[fid] for fid in decode_varints(key)]
+            nk = b"".join(encode_varint(i) for i in ids)
+            remapped[nk] = remapped.get(nk, 0) + v
+        col.clear()
+        col.update(remapped)
+    for cols in (pkg.flat_cols, pkg.cum_cols):
+        for col in cols:
+            remapped = {gfn_map[g]: v for g, v in col.items()}
+            col.clear()
+            col.update(remapped)
+
+
+def _release_package(pkg: Package, interner: Interner) -> None:
+    """Drop a deleted package's references into the session interner."""
+    for fid in pkg._held_frames:
+        interner.release_frame(fid)
+    for gid in pkg._held_gfns:
+        interner.release_gfn(gid)
+    pkg._held_frames = []
+    pkg._held_gfns = []
+
+
 def import_package(session: Session, filename: str, path: str,
                    compressed_size: int = 0) -> Package:
     """Validate+scan a spooled file and fold it into the session.
 
-    The package is attached only after both passes succeed, so a malformed
-    upload leaves the session (and its current snapshot) unchanged.
+    Decoding (both passes) uses a package-local :class:`StagingInterner` and
+    takes no session lock, so concurrent grouping/deletion proceeds while a
+    large upload is decoded.  The package is attached only after both passes
+    succeed, so a malformed upload leaves the session (and its current
+    snapshot and interner) unchanged; the global interner is touched only in
+    the short commit at the end.
     """
     tables = pprofio.read_tables(path)  # pass 1; raises PprofError
     n_cols = len(tables.sample_types)
@@ -204,10 +364,10 @@ def import_package(session: Session, filename: str, path: str,
         flat_cols=[{} for _ in range(n_cols)],
         cum_cols=[{} for _ in range(n_cols)],
     )
-    interner = session.interner
+    staging = StagingInterner()
 
     def sink(chain: list[Frame], values: list[int], offset: int) -> None:
-        key, leaf_gfn, gfns = interner.chain_key(chain)
+        key, leaf_gfn, gfns = staging.chain_key(chain)
         pkg.counts["samples"] += 1
         for j, v in enumerate(values):
             fold = pkg.fold_cols[j]
@@ -221,6 +381,7 @@ def import_package(session: Session, filename: str, path: str,
     pprofio.scan_samples(path, tables, sink)  # pass 2; raises PprofError
 
     with session.lock:
+        _remap_package(pkg, staging, session.interner)
         session.packages[pkg.pid] = pkg
         session.order.append(pkg.pid)
         session.updated_at = time.time()
@@ -230,10 +391,12 @@ def import_package(session: Session, filename: str, path: str,
 
 def delete_package(session: Session, pid: str) -> None:
     with session.lock:
-        if pid not in session.packages:
+        pkg = session.packages.get(pid)
+        if pkg is None:
             raise SessionError("PACKAGE_NOT_FOUND", f"包不存在：{pid}", status=404)
         del session.packages[pid]
         session.order = [p for p in session.order if p != pid]
+        _release_package(pkg, session.interner)
         session.updated_at = time.time()
         session.snapshot = recompute_locked(session)
 
@@ -307,7 +470,7 @@ def recompute_locked(session: Session) -> DiffSnapshot:
         "baseline_packages": 0, "target_packages": 0,
         "baseline_samples": 0, "target_samples": 0,
         "baseline_stacks": 0, "target_stacks": 0,
-        "functions": len(session.interner.gfn_name),
+        "functions": session.interner.live_gfns,
         "export_stacks": 0,
     }
     if metric is None:

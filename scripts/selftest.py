@@ -477,6 +477,72 @@ def test_memory_budget(skip: bool) -> None:
               f"delta={info['delta_mib']} MiB")
 
 
+def test_rotation_gc() -> None:
+    print("== 8. package rotation releases interner entries ==")
+    s = engine.STORE.create()
+
+    def build(path: Path, names: list[str]) -> None:
+        b = mf.ProfileBuilder()
+        b.add_sample_type("samples", "count")
+        for i, nm in enumerate(names):
+            b.add_function(i + 1, nm, "app.go")
+            b.add_location(i + 1, [(i + 1, 1)])
+            b.add_sample([i + 1], [1])
+        b.write_gz(path)
+
+    # Baseline keeps 2 names; each round adds 4 new names and deletes them.
+    base_names = ["base_a", "base_b"]
+    build(TESTRUN / "rot-base.pb.gz", base_names)
+    s = engine.STORE.create()
+    pb = engine.import_package(s, "rot-base", str(TESTRUN / "rot-base.pb.gz"))
+    snap = engine.assign_package(s, pb.pid, "baseline",
+                                 {"type": "samples", "unit": "count"})
+    base_gfn = {r["name"]: r["gfn"] for r in snap.rows}
+    check(s.interner.live_gfns == 2, "interner starts with baseline functions only",
+          str(s.interner.live_gfns))
+
+    rounds_ok = True
+    for r in range(16):
+        names = [f"r{r:02d}n{i}" for i in range(4)]
+        path = TESTRUN / f"rot-{r:02d}.pb.gz"
+        build(path, names)
+        pkg = engine.import_package(s, f"rot-{r:02d}", str(path))
+        engine.assign_package(s, pkg.pid, "target")
+        rows = {x["name"]: x for x in s.snapshot.rows}
+        if any(rows[n]["gfn"] != base_gfn[n] for n in base_names):
+            rounds_ok = False
+            break
+        if s.interner.live_gfns != 6:
+            rounds_ok = False
+            break
+        engine.delete_package(s, pkg.pid)
+        if s.interner.live_gfns != 2:
+            rounds_ok = False
+            break
+    check(rounds_ok, "16 rotations keep interner at baseline + current package only",
+          f"live={s.interner.live_gfns}")
+    st = s.state()
+    check([p["pid"] for p in st["packages"]] == [pb.pid],
+          "only baseline package remains after rotations")
+    check(s.snapshot.stats["functions"] == 2,
+          "diff function count reports only currently referenced functions",
+          str(s.snapshot.stats["functions"]))
+
+    # A bad package must not leak staging ids into the global interner.
+    bad = TESTRUN / "rot-bad.pb.gz"
+    b = mf.ProfileBuilder()
+    b.add_sample_type("samples", "count")
+    b.add_sample([10 ** 6], [1])
+    b.write_gz(bad)
+    try:
+        engine.import_package(s, "rot-bad", str(bad))
+        check(False, "bad package rejected during rotation test")
+    except pprofio.PprofError:
+        check(s.interner.live_gfns == 2,
+              "rejected package leaves interner unchanged",
+              str(s.interner.live_gfns))
+
+
 def main() -> int:
     skip_mem = "--skip-memory" in sys.argv
     manifest = ensure_fixtures()
@@ -496,6 +562,7 @@ def main() -> int:
         test_export_roundtrip(cli, sid, oracle)
         test_slow_download_concurrency(cli, port)
         test_memory_budget(skip_mem)
+        test_rotation_gc()
     finally:
         httpd.shutdown()
         httpd.server_close()

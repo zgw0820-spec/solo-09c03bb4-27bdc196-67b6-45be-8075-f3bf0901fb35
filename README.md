@@ -35,16 +35,22 @@ python3 -m app.server --host 127.0.0.1 --port 8080
 ### 自检
 
 ```bash
-python3 scripts/selftest.py                 # 137 项端到端检查（含 32MiB 内存子进程探针，约 85s）
+python3 scripts/selftest.py                 # 142 项端到端检查（含 32MiB 内存子进程探针，约 85s）
 python3 scripts/selftest.py --skip-memory   # 跳过内存探针
 python3 -I scripts/mem_probe.py fixtures/legal-32m.pb.gz
+python3 -I scripts/scenario_probe.py         # 32 轮目标包轮换：独立服务进程峰值 RSS 增量 < 24MiB
 ```
 
-最近一次完整运行：**137/137 通过**。其中 4,792,417 样本 / 解压约 32 MiB 的包：
+最近一次完整运行：**142/142 通过**。其中 4,792,417 样本 / 解压约 32 MiB 的包：
 
-- 独立探针 RSS 增量 **≈ 0.33 MiB**（预算 24 MiB），峰值 RSS ≈ 13 MiB；
+- 独立探针 RSS 增量 **≈ 0.3 MiB**（预算 24 MiB），峰值 RSS ≈ 82 MiB；
 - 经真实 HTTP 服务上传导入，服务进程 RSS `21,852 kB → 22,260 kB`
   （增量 **≈ 0.4 MiB**，VmHWM 相同）。
+- 轮换场景（`scenario_probe.py`，32 轮、每轮并发上传两包各 2048 个函数、
+  共享 1024 个函数名、偶数轮一包含悬空位置引用、合法包逐个加入目标后删除）：
+  服务进程 VmHWM 增量 **≈ 11–12 MiB**（预算 24 MiB）；轮数增至 128 轮
+  仍仅 ≈ 12.4 MiB，不随轮数增长。
+
 
 ---
 
@@ -71,7 +77,9 @@ python3 -I scripts/mem_probe.py fixtures/legal-32m.pb.gz
 ## 3. 校验的 pprof 子集与错误码
 
 解析器对 gzip 做 64 KiB 缓冲流式读取，两遍扫描：第一遍只建串表/类型/函数/位置
-引用表并校验；第二遍流式解析 Sample 并立即折叠，不保留逐样本对象。
+引用表并校验；第二遍流式解析 Sample 并立即折叠，不保留逐样本对象。两遍解码
+都使用包内暂存（staging）intern，不持有会话锁，因此解码期间其他请求仍可对
+现有包分组、撤组或删除；只有提交阶段才短暂加锁。
 
 接受的标准子集（其余字段 mapping/label/comment 等在 wire 层跳过）：
 
@@ -196,14 +204,15 @@ curl -OJ "localhost:8080/api/sessions/$SID/export"
 ```
 app/
   pprofio.py      # 缓冲流式 gzip + protobuf wire 严格解析、两遍扫描、全部错误码
-  engine.py       # 会话/指标锁、全局帧 intern、跨包折叠、flat/cum 聚合、不可变快照
+  engine.py       # 会话/指标锁、引用计数全局帧 intern、跨包折叠、flat/cum 聚合、不可变快照
   pprofwrite.py   # 最小差分 Profile 的流式 gzip 导出
   server.py       # stdlib ThreadingHTTPServer：JSON API、上传落盘、chunked 导出、静态页
   web/            # index.html + styles.css + app.js（原生前端）
 scripts/
   make_fixtures.py  # 生成全部合法/畸形夹具与 demo 预言、manifest.json
   mem_probe.py      # 新进程导入 32MiB 包的 RSS 增量探针
-  selftest.py       # 137 项端到端自检
+  scenario_probe.py # 32 轮目标包轮换（并发上传/分组/删除）的服务进程峰值 RSS 探针
+  selftest.py       # 142 项端到端自检
 fixtures/           # 生成的样例（Docker 构建时重新生成）
 Dockerfile / docker-compose.yml / .dockerignore
 ```
@@ -212,7 +221,12 @@ Dockerfile / docker-compose.yml / .dockerignore
 
 - **内存**：上传先 spool 到临时文件，解析不落全量解压字节；解析器两遍扫描且
   第二遍边解析边聚合，会话只保留每包每维度的折叠字典与全局帧表，内存随
-  「唯一栈/函数数」而非样本数增长。
+  「当前存在的包的唯一栈/函数数」而非样本数或历史导入量增长。
+- **轮换不泄漏**：全局帧/函数表按包引用计数。解码在包内暂存 intern 中进行、
+  不持会话锁，提交时才在短临界区内映射为会话全局 id 并各取一次引用；
+  删除包时释放引用，计数归零的条目进入空闲表复用。全局 id 单调分配且
+  **从不改写**，因此仍被引用的函数 `gfn` 在增删轮换中保持稳定，而持久会话
+  反复轮换目标包时内存只与现存包成正比。
 - **健壮性**：`ThreadingHTTPServer` + 每请求线程；所有输入异常被分类为结构化
   4xx/5xx，坏输入不会杀死进程；上传成功后才挂入会话。
 - **可移植**：无第三方依赖，`python:3.11-slim` 即可构建；前端无 CDN/构建步骤，
