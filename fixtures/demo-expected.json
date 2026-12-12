@@ -1,0 +1,144 @@
+{
+  "metric": {
+    "type": "samples",
+    "unit": "count"
+  },
+  "baseline": {
+    "metric": {
+      "type": "samples",
+      "unit": "count"
+    },
+    "baseline_rows": {
+      "parse": {
+        "flat": 100,
+        "cum": 100
+      },
+      "add": {
+        "flat": 50,
+        "cum": 50
+      },
+      "main": {
+        "flat": 200,
+        "cum": 200
+      },
+      "handle": {
+        "flat": 30,
+        "cum": 80
+      }
+    },
+    "stacks": {
+      "R": {
+        "chain": [
+          [
+            "parse",
+            "/app/parse.go",
+            30
+          ],
+          [
+            "parse",
+            "/app/parse.go",
+            25
+          ],
+          [
+            "parse",
+            "/app/parse.go",
+            25
+          ]
+        ],
+        "value": 100
+      },
+      "I": {
+        "chain": [
+          [
+            "add",
+            "/app/math.go",
+            7
+          ],
+          [
+            "handle",
+            "/app/handler.go",
+            40
+          ]
+        ],
+        "value": 50
+      },
+      "N": {
+        "chain": [
+          [
+            "main",
+            "/app/main.go",
+            10
+          ]
+        ],
+        "value": 200
+      },
+      "H": {
+        "chain": [
+          [
+            "handle",
+            "/app/handler.go",
+            55
+          ]
+        ],
+        "value": 30
+      }
+    }
+  },
+  "target": {
+    "metric": {
+      "type": "samples",
+      "unit": "count"
+    },
+    "target_rows": {
+      "parse": {
+        "flat": 160,
+        "cum": 160
+      },
+      "add": {
+        "flat": 40,
+        "cum": 40
+      },
+      "main": {
+        "flat": 260,
+        "cum": 260
+      },
+      "handle": {
+        "flat": 10,
+        "cum": 50
+      },
+      "lex": {
+        "flat": 70,
+        "cum": 70
+      }
+    },
+    "diff_rows": {
+      "parse": {
+        "flat_diff": 60,
+        "cum_diff": 60
+      },
+      "main": {
+        "flat_diff": 60,
+        "cum_diff": 60
+      },
+      "lex": {
+        "flat_diff": 70,
+        "cum_diff": 70
+      },
+      "add": {
+        "flat_diff": -10,
+        "cum_diff": -10
+      },
+      "handle": {
+        "flat_diff": -20,
+        "cum_diff": -30
+      }
+    },
+    "export_net_stacks": {
+      "R": 60,
+      "I": -10,
+      "N": 60,
+      "H": -20,
+      "J": 70
+    }
+  }
+}

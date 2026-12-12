@@ -1,0 +1,14 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Local test artifacts / logs
+testrun/
+*.log
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/

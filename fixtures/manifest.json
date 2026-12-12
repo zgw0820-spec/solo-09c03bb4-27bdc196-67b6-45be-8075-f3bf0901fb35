@@ -1,0 +1,144 @@
+[
+  {
+    "name": "demo-baseline.pb.gz",
+    "kind": "legal",
+    "expect_code": null,
+    "description": "差分基线包（递归+内联+普通栈，双样本类型）",
+    "role": "baseline"
+  },
+  {
+    "name": "demo-target.pb.gz",
+    "kind": "legal",
+    "expect_code": null,
+    "description": "差分目标包（本地编号不同，归一后同栈）",
+    "role": "target"
+  },
+  {
+    "name": "legal-recursive-inline.pb.gz",
+    "kind": "legal",
+    "expect_code": null,
+    "description": "合法包：4 层递归与 3 级内联帧"
+  },
+  {
+    "name": "bad-gzip-notgzip.gz",
+    "kind": "bad",
+    "expect_code": "BAD_GZIP",
+    "description": "缺少 gzip 魔数的纯文本"
+  },
+  {
+    "name": "bad-gzip-truncated.gz",
+    "kind": "bad",
+    "expect_code": "BAD_GZIP",
+    "description": "gzip 尾部被截断（断尾压缩流）"
+  },
+  {
+    "name": "bad-gzip-corrupt.gz",
+    "kind": "bad",
+    "expect_code": "BAD_GZIP",
+    "description": "gzip CRC 校验失败（压缩错因）"
+  },
+  {
+    "name": "bad-decompress-limit.pb.gz",
+    "kind": "bad",
+    "expect_code": "DECOMPRESS_TOO_LARGE",
+    "description": "解压体积超过 32MiB 上限"
+  },
+  {
+    "name": "bad-varint-long.pb.gz",
+    "kind": "bad",
+    "expect_code": "VARINT_TOO_LONG",
+    "description": "varint 超过 10 字节"
+  },
+  {
+    "name": "bad-varint-truncated.pb.gz",
+    "kind": "bad",
+    "expect_code": "VARINT_TRUNCATED",
+    "description": "断尾 varint"
+  },
+  {
+    "name": "bad-submsg-overflow.pb.gz",
+    "kind": "bad",
+    "expect_code": "SUBMSG_OVERFLOW",
+    "description": "子消息长度越过父消息边界"
+  },
+  {
+    "name": "bad-line-wiretype.pb.gz",
+    "kind": "bad",
+    "expect_code": "BAD_LINE_TYPE",
+    "description": "Location.line 使用了错误的 wire 类型"
+  },
+  {
+    "name": "bad-line-function-wiretype.pb.gz",
+    "kind": "bad",
+    "expect_code": "BAD_LINE_TYPE",
+    "description": "Line.function_id 使用长度限定类型"
+  },
+  {
+    "name": "bad-utf8.pb.gz",
+    "kind": "bad",
+    "expect_code": "NON_UTF8",
+    "description": "串表含非 UTF-8 字节"
+  },
+  {
+    "name": "bad-string-first.pb.gz",
+    "kind": "bad",
+    "expect_code": "STRING_FIRST_NOT_EMPTY",
+    "description": "串表首项不是空串"
+  },
+  {
+    "name": "bad-id-zero-function.pb.gz",
+    "kind": "bad",
+    "expect_code": "BAD_ID",
+    "description": "Function id 为 0"
+  },
+  {
+    "name": "bad-id-dup-function.pb.gz",
+    "kind": "bad",
+    "expect_code": "BAD_ID",
+    "description": "Function id 重复"
+  },
+  {
+    "name": "bad-id-dup-location.pb.gz",
+    "kind": "bad",
+    "expect_code": "BAD_ID",
+    "description": "Location id 重复"
+  },
+  {
+    "name": "bad-dangling-location-ref.pb.gz",
+    "kind": "bad",
+    "expect_code": "DANGLING_REF",
+    "description": "Sample 引用不存在的 Location"
+  },
+  {
+    "name": "bad-dangling-function-ref.pb.gz",
+    "kind": "bad",
+    "expect_code": "DANGLING_REF",
+    "description": "Line 引用不存在的 Function"
+  },
+  {
+    "name": "bad-empty-stack.pb.gz",
+    "kind": "bad",
+    "expect_code": "EMPTY_STACK",
+    "description": "Sample 没有任何 location"
+  },
+  {
+    "name": "bad-value-dim.pb.gz",
+    "kind": "bad",
+    "expect_code": "VALUE_DIM_MISMATCH",
+    "description": "Sample 值维数与 sample_type 不符"
+  },
+  {
+    "name": "bad-truncated-field.pb.gz",
+    "kind": "bad",
+    "expect_code": "TRUNCATED_FIELD",
+    "description": "protobuf 长度字段超出实际数据"
+  },
+  {
+    "name": "legal-32m.pb.gz",
+    "kind": "legal",
+    "expect_code": null,
+    "description": "约 32MiB 解压样本密集包（4792417 样本），用于内存增幅 <24MiB 核验",
+    "decompressed_bytes": 33552386,
+    "samples": 4792417
+  }
+]

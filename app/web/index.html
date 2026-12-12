@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pprof 多实例性能差分工作台</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230ea5e9'/%3E%3Cpath d='M3 11l3-4 3 2 4-6' stroke='white' stroke-width='1.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">📊</div>
+    <div>
+      <h1>pprof 多实例性能差分工作台</h1>
+      <p class="subtitle">严格校验 .pb.gz · 跨包按函数/文件/有序行帧归一折叠 · flat / cum 差值 · 流式导出目标−基线</p>
+    </div>
+  </div>
+  <div class="session-box">
+    <span class="health" id="healthDot" title="服务状态"><i></i><span id="healthText">连接中…</span></span>
+    <span class="sid" title="当前会话 ID">会话 <code id="sidText">—</code></span>
+    <button class="btn ghost" id="newSessionBtn" type="button">新建会话</button>
+  </div>
+</header>
+
+<main class="layout">
+  <!-- ============================ LEFT COLUMN ============================ -->
+  <section class="col left">
+    <article class="card" id="importCard">
+      <h2><span class="step">1</span>导入 pprof 包</h2>
+      <div class="dropzone" id="dropzone" tabindex="0" role="button"
+           aria-label="选择或拖入 .pb.gz 文件">
+        <div class="dz-icon">📦</div>
+        <div class="dz-text">把 <b>.pb.gz</b> 拖到这里，或 <span class="link">点击选择文件</span></div>
+        <div class="dz-hint">支持多包 · 解压上限 32 MiB · 流式解析，坏包不会影响当前会话</div>
+        <input type="file" id="fileInput" accept=".gz,.pb,.pb.gz,application/gzip" multiple hidden>
+      </div>
+      <div class="btn-row">
+        <button class="btn primary" id="demoBtn" type="button">⚡ 一键载入演示差分场景</button>
+      </div>
+      <div class="example-row" id="exampleRow">
+        <span class="muted">内置合法样例：</span>
+        <button class="chip-btn" data-example="legal-recursive-inline.pb.gz" type="button">递归+内联包</button>
+        <button class="chip-btn" data-example="demo-baseline.pb.gz" type="button">演示基线</button>
+        <button class="chip-btn" data-example="demo-target.pb.gz" type="button">演示目标</button>
+      </div>
+
+      <div class="error-panel" id="errorPanel" hidden>
+        <div class="error-head">
+          <span class="error-code" id="errCode">ERROR</span>
+          <button class="icon-btn" id="errClose" type="button" aria-label="关闭">×</button>
+        </div>
+        <div class="error-msg" id="errMsg"></div>
+        <div class="error-meta" id="errMeta"></div>
+      </div>
+
+      <details class="selftest" id="selftestDetails">
+        <summary>🧪 畸形样例校验自检（<span id="badCount">…</span> 个坏包）</summary>
+        <p class="muted small">逐个上传内置坏包，核验服务端是否拒绝并返回错误码 / 解压偏移 / 压缩错因，且会话状态不变。</p>
+        <div class="btn-row">
+          <button class="btn warn" id="runBadBtn" type="button">运行全部坏样例</button>
+        </div>
+        <div class="selftest-results" id="badResults"></div>
+      </details>
+    </article>
+
+    <article class="card">
+      <h2><span class="step">2</span>锁定样本类型与单位</h2>
+      <div id="metricBar" class="metric-bar unlocked">
+        <div class="metric-lock" id="metricLockIcon">🔓</div>
+        <div class="metric-text">
+          <div id="metricTitle">尚未锁定</div>
+          <div class="muted small" id="metricHint">首次把包加入基线/目标时选择类型与单位；非空会话将锁定一致的样本类型与单位。</div>
+        </div>
+      </div>
+      <div class="btn-row" id="metricLockRow">
+        <select id="metricSelect" class="select" aria-label="样本类型"></select>
+        <button class="btn" id="lockMetricBtn" type="button">锁定该指标</button>
+      </div>
+    </article>
+
+    <article class="card">
+      <h2><span class="step">3</span>增撤基线 / 目标单包</h2>
+      <div class="groups">
+        <div class="group baseline">
+          <h3>基线组 <span class="count" id="baseCount">0</span></h3>
+          <ul class="pkg-list" id="baselineList"></ul>
+        </div>
+        <div class="group target">
+          <h3>目标组 <span class="count" id="targetCount">0</span></h3>
+          <ul class="pkg-list" id="targetList"></ul>
+        </div>
+      </div>
+      <h3 class="subhead">已导入但未分组的包 <span class="count" id="inboxCount">0</span></h3>
+      <ul class="pkg-list inbox" id="inboxList"></ul>
+    </article>
+  </section>
+
+  <!-- ============================ RIGHT COLUMN =========================== -->
+  <section class="col right">
+    <article class="card diff-card">
+      <div class="diff-head">
+        <h2>函数差值热点 <span class="diff-formula">Δ = 目标 − 基线</span></h2>
+        <div class="diff-actions">
+          <a class="btn primary export-btn" id="exportBtn" href="#" download="diff-target-minus-baseline.pb.gz">
+            ⬇ 流式导出最小 .pb.gz
+          </a>
+        </div>
+      </div>
+
+      <div class="stats-row" id="statsRow"></div>
+
+      <div class="toolbar">
+        <input type="search" id="searchInput" class="input search" placeholder="搜索函数名 / 文件名…">
+        <label class="check"><input type="checkbox" id="nonzeroChk"> 仅显示差值非零</label>
+        <select id="sortSelect" class="select">
+          <option value="cum_diff|desc">按 cum 差值绝对值 ↓</option>
+          <option value="flat_diff|desc">按 flat 差值绝对值 ↓</option>
+          <option value="cum_diff|asc">按 cum 差值 ↑</option>
+          <option value="flat_diff|asc">按 flat 差值 ↑</option>
+          <option value="name|asc">按函数名 A→Z</option>
+        </select>
+      </div>
+
+      <div class="table-wrap">
+        <table class="diff-table" id="diffTable">
+          <thead>
+            <tr>
+              <th class="col-fn">函数 / 文件</th>
+              <th class="num" colspan="3">flat（叶位置首行函数）</th>
+              <th class="num" colspan="3">cum（同样本同函数只计一次）</th>
+            </tr>
+            <tr class="subhead-row">
+              <th class="col-fn"></th>
+              <th class="num">基线</th><th class="num">目标</th><th class="num sortable" data-sort="flat_diff">Δ flat</th>
+              <th class="num">基线</th><th class="num">目标</th><th class="num sortable" data-sort="cum_diff">Δ cum</th>
+            </tr>
+          </thead>
+          <tbody id="diffBody">
+            <tr><td colspan="7" class="empty-cell">还没有差分数据：导入演示场景，或把包加入基线/目标组并锁定指标。</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="table-foot">
+        <span class="muted small" id="rowCount"></span>
+        <button class="btn ghost" id="moreRowsBtn" type="button" hidden>加载更多</button>
+      </div>
+    </article>
+
+    <article class="card rules-card">
+      <h2>核验与语义说明</h2>
+      <ul class="rules">
+        <li><b>标准子集</b>：sample_type、sample、含行帧的 location、含函数名与文件名的 function、首项为空串且全部 UTF-8 合法的 string_table。</li>
+        <li><b>严格报错</b>：坏 gzip（报压缩错因）、解压 &gt; 32 MiB、varint &gt;10 字节 / 断尾、子消息越父界、坏线型、非 UTF-8、零/重号 ID、悬空引用、空栈、值维数失配；结构违规附解压偏移，坏包一律拒绝且现态不变，服务进程不退出。</li>
+        <li><b>归一折叠</b>：跨包按 <code>(函数名, 文件名, 有序行帧)</code> 折叠同栈，忽略各包局部 ID 编号差异。</li>
+        <li><b>flat</b>：叶位置（location_id[0]）首行（line[0]）所属函数计样本值。</li>
+        <li><b>cum</b>：同一样本内同一函数只计一次，递归自环与内联重复不会放大热点。</li>
+        <li><b>导出</b>：流式写出目标−基线的最小合法 <code>.pb.gz</code>，剔除全零栈样本与无引用表项；导出文件重新导入本工作台结果一致。下载走独立流式连接，增撤包不会打断下载。</li>
+      </ul>
+    </article>
+  </section>
+</main>
+
+<div class="toast-wrap" id="toastWrap"></div>
+
+<script src="/app.js"></script>
+</body>
+</html>

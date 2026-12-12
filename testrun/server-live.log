@@ -1,0 +1,7 @@
+pprof-diff workbench on http://127.0.0.1:18080
+127.0.0.1 - "GET /api/health HTTP/1.1" 200 -
+127.0.0.1 - "POST /api/sessions HTTP/1.1" 201 -
+127.0.0.1 - "POST /api/sessions/ea6b8ab2b45b4cbb8503719b4a7f3102/packages?filename=legal-32m.pb.gz HTTP/1.1" 201 -
+127.0.0.1 - "GET / HTTP/1.1" 200 -
+127.0.0.1 - "POST /api/sessions/ea6b8ab2b45b4cbb8503719b4a7f3102/packages?filename=bad-varint-long.pb.gz HTTP/1.1" 422 -
+127.0.0.1 - "GET /api/health HTTP/1.1" 200 -

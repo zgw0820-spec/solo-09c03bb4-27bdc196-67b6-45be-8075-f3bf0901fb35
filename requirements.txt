@@ -1,0 +1,10 @@
+# This project uses only the Python 3.11 standard library
+# (http.server, gzip, zlib, array, json, ...). There are no third-party
+# runtime dependencies, so `pip install -r requirements.txt` is not needed.
+#
+# To run locally:
+#   python3 scripts/make_fixtures.py   # optional: generate fixtures
+#   python3 -m app.server --host 127.0.0.1 --port 8080
+#
+# To verify:
+#   python3 scripts/selftest.py
